@@ -1170,6 +1170,7 @@ func processGitHubSourceReleases(ctx context.Context, dbConn database.DBConnecti
 	}
 
 	var pending []*github.RepositoryRelease
+	sawGitHubRelease := false
 
 	opt := &github.ListOptions{PerPage: maxSourceReleases}
 	for len(pending) < maxSourceReleases {
@@ -1181,6 +1182,9 @@ func processGitHubSourceReleases(ctx context.Context, dbConn database.DBConnecti
 		for _, ghRelease := range releases {
 			if ghRelease.GetDraft() {
 				continue
+			}
+			if strings.TrimSpace(ghRelease.GetTagName()) != "" {
+				sawGitHubRelease = true
 			}
 			if ghRelease.GetID() <= lastState.LastReleaseID {
 				continue
@@ -1199,6 +1203,12 @@ func processGitHubSourceReleases(ctx context.Context, dbConn database.DBConnecti
 			break
 		}
 		opt.Page = resp.NextPage
+	}
+
+	// A repo with no GitHub Releases at all (it only pushes git tags) would
+	// otherwise never be scanned. Fall back to its newest stable version tag.
+	if !sawGitHubRelease {
+		return processTagFallbackReleases(ctx, dbConn, client, token, owner, repoName, isPublic, state, repoMapping)
 	}
 
 	// Newest-first: with a large backfill (or a watermark that just got
@@ -1517,6 +1527,9 @@ func isSBOMReleaseAsset(name string) bool {
 }
 
 func downloadGitHubReleaseSBOMAsset(ctx context.Context, client *github.Client, owner, repoName string, releaseID int64) ([]byte, error) {
+	if releaseID == 0 {
+		return nil, nil // a release built from a git tag has no assets
+	}
 	assets, _, err := client.Repositories.ListReleaseAssets(ctx, owner, repoName, releaseID, &github.ListOptions{PerPage: 100})
 	if err != nil {
 		return nil, err
@@ -1594,6 +1607,9 @@ func downloadGitHubReleaseJavaArtifactAsset(
 	releaseID int64,
 	ensureTempDir func(prefix string) (string, error),
 ) (string, string, error) {
+	if releaseID == 0 {
+		return "", "", nil // a release built from a git tag has no assets
+	}
 	assets, _, err := client.Repositories.ListReleaseAssets(ctx, owner, repoName, releaseID, &github.ListOptions{PerPage: 100})
 	if err != nil {
 		return "", "", err
@@ -1665,6 +1681,9 @@ func downloadGitHubReleaseHelmChartAssets(
 	releaseID int64,
 	ensureTempDir func(prefix string) (string, error),
 ) ([]string, error) {
+	if releaseID == 0 {
+		return nil, nil // a release built from a git tag has no assets
+	}
 	assets, _, err := client.Repositories.ListReleaseAssets(ctx, owner, repoName, releaseID, &github.ListOptions{PerPage: 100})
 	if err != nil {
 		return nil, err
